@@ -1442,6 +1442,14 @@ closes one of its findings, with the test that failed before the fix.
   run with the generator on its own machine. No threshold was changed. The product misses
   are owed fixes, each to be profiled and proven with a new run before v1.0.0 claims them.
 
+- **D-093 — A lighter generator for `m1-auth`, the threshold unchanged.** D-092 classified
+  `m1-auth`'s miss as the runner's: k6 took about half of the 4 vCPUs. The scenario now keeps
+  only the system tags its thresholds need (`status`, `expected_response`), names every
+  request `project`, and builds its request parameters once per VU instead of per request;
+  it already discarded response bodies and had one check. Its 25 ms p95 budget and 5,000/s
+  rate stay. The re-run's result decides: within budget, or still saturated and recorded as
+  a runner limit with its numbers.
+
 ## Open questions (still open)
 
 - **Billing scenario order and definitions** — the default order is

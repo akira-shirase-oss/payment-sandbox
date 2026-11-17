@@ -14,6 +14,10 @@ const seconds = full ? 200 : 20;
 
 export const options = {
   discardResponseBodies: true,
+  // A lighter generator (D-093): on a 4-vCPU runner k6 took about half the machine beside
+  // the server it measures. Only the tags the thresholds need, one name per request, and no
+  // per-request object allocation below.
+  systemTags: ['status', 'expected_response'],
   setupTimeout: '60s',
   scenarios: {
     reads: {
@@ -60,8 +64,13 @@ export function setup() {
   return { keys };
 }
 
+// Request parameters built once per VU, not per request.
+let params = null;
+
 export default function (data) {
-  const pick = data.keys[__ITER % data.keys.length];
-  const res = http.get(`${BASE}/v1/project`, { headers: { authorization: `Bearer ${pick.key}` } });
+  if (params === null) {
+    params = data.keys.map((k) => ({ headers: { authorization: `Bearer ${k.key}` }, tags: { name: 'project' } }));
+  }
+  const res = http.get(`${BASE}/v1/project`, params[__ITER % params.length]);
   check(res, { 'status 200': (r) => r.status === 200 });
 }
