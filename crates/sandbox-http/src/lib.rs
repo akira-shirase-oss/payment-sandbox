@@ -928,6 +928,49 @@ mod tests {
         connection.await.unwrap();
     }
 
+    /// F (re-review 3): a partial head can sit in hyper's buffer while the previous
+    /// request is still in flight — its head mark is the one the first guard's drop
+    /// clears. Such a pipelined partial that then stalls is held to the idle bound,
+    /// not the slow-head one; prove the documented bound actually closes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_head_buffered_behind_a_request_dies_at_the_idle_bound() {
+        const REQ: &[u8] = b"GET /ok HTTP/1.1\r\nhost: t\r\n\r\n";
+        let (mut client, server) = tokio::io::duplex(4096);
+        let limits = Limits {
+            read_timeout: Duration::from_millis(200),
+            idle_timeout: Duration::from_millis(700),
+            ..Limits::with_connections(8)
+        };
+        let (_stop, stopping) = watch::channel(false);
+        let connection = tokio::spawn(serve_connection(server, small(), limits, stopping));
+        // The whole request plus the start of the next head in one write: the partial
+        // sits buffered while the first response is served — the mark it took at read
+        // time is exactly what `ActiveGuard::drop` clears.
+        client
+            .write_all(&[REQ, b"POST /slow HTTP/1.1\r\nhost:"].concat())
+            .await
+            .unwrap();
+        assert!(read_response(&mut client).await.unwrap().contains("200"));
+
+        // Past the slow-head bound it must still be open: the buffered partial has no
+        // mark, so the read timeout does not see it — only the idle bound does.
+        tokio::time::advance(Duration::from_millis(400)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !connection.is_finished(),
+            "a buffered partial head was reaped at the read bound, not the idle one"
+        );
+
+        // And the bound it IS held to fires: past the idle timeout the connection is
+        // gone — a stall like this can never park the socket forever.
+        tokio::time::advance(Duration::from_millis(400)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            connection.is_finished(),
+            "a buffered partial head held the connection past the idle bound"
+        );
+    }
+
     /// N1: with a timer set, hyper's DEFAULT 30 s header timeout re-armed on every
     /// keep-alive idle wait and closed pooled connections mid-idle — run 44867951047's
     /// ~16-19 status-0s a second. Paused time drives the connection past 30 s: the
