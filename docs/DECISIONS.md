@@ -1815,13 +1815,21 @@ closes one of its findings, with the test that failed before the fix.
   the same AEAD `secrets.rs` uses: the explain context (project, epoch, currency,
   account — D-056's binding) is the AEAD's associated data, so a cursor of another
   context does not decrypt at all, and nothing inside is readable. The explain
-  response's own `generation`/`as_of` fields get the same treatment as opaque keyed
-  labels (`CursorKey::label`, HMAC/128, letters-only): a tenant can still tell a
-  restore happened — the label changes — but cannot read the identifier out of it.
-  A cursor is also a lease, not a bearer token: the payload carries `issued_at` and
-  `open` refuses one older than its `PS_CURSOR_TTL_MS` lease (default one hour)
-  with `410 cursor_expired`; a clock that cannot be read or sits behind the issue
-  time fails closed. A cursor under a different key is now `400 invalid_cursor`
+  response's `generation` gets the same treatment as an opaque keyed label
+  (`CursorKey::label`, HMAC/128, letters-only): a tenant can still tell a restore
+  happened — the label changes — but cannot read the identifier out of it. The
+  response's `as_of` is dropped outright (re-review 3, D): even an opaque label of
+  `pg_current_snapshot()` moves on every cluster transaction, so a tenant sampling
+  its own label stream read one bit of cluster write activity per call under one
+  global key — the snapshot now travels only inside the AEAD-sealed cursor, bound
+  to the tenant's context. A cursor is also a lease, not a bearer token: the
+  payload carries `issued_at` in epoch milliseconds — the earlier whole-second
+  arithmetic quantized every 1–999 ms lease to zero or one second (re-review 3, H)
+  — and `open` refuses one older than its `PS_CURSOR_TTL_MS` lease (default one
+  hour) with `410 cursor_expired`. A stamp ahead of this clock is skew, not age:
+  inside a bounded 30 s allowance it still opens (the seal and the open can live
+  on hosts whose clocks disagree); past it, or a clock that cannot be read, the
+  cursor fails closed. A cursor under a different key is now `400 invalid_cursor`
   rather than the old unverified-plaintext path: the `stale_cursor` answer survives
   exactly where it matters — same configured key, old generation, caught by the
   statement's own check (D-050). Proof: `the_sealed_form_reveals_nothing`,
