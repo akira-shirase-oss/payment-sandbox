@@ -12,9 +12,11 @@ import { check, fail } from 'k6';
 import exec from 'k6/execution';
 import http from 'k6/http';
 import { call, projects, reconcile } from './lib.js';
+import { offerThresholds, secondsOf } from './offer.js';
 
 const full = (__ENV.MODE || 'smoke') === 'full';
 const rate = full ? 100 : 20;
+const duration = full ? '2000s' : '20s';
 const CHECKOUT = __ENV.CHECKOUT_URL || fail('CHECKOUT_URL is required (scripts/load.sh sets it)');
 
 export const options = {
@@ -25,7 +27,7 @@ export const options = {
       executor: 'constant-arrival-rate',
       rate,
       timeUnit: '1s',
-      duration: full ? '2000s' : '20s',
+      duration,
       preAllocatedVUs: 100,
       maxVUs: 2000,
     },
@@ -41,6 +43,7 @@ export const options = {
     'checks{phase:load}': ['rate>0.9999'],
     'checks{phase:reconcile}': ['rate==1'],
     'checks{phase:gate}': ['rate==1'],
+    ...offerThresholds('checkouts', rate * secondsOf(duration)),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

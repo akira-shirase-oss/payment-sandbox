@@ -10,6 +10,7 @@ import { check } from 'k6';
 import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 import { call, projects, reconcile, seedSettled } from './lib.js';
+import { offerThresholds } from './offer.js';
 
 const full = (__ENV.MODE || 'smoke') === 'full';
 const accountPayments = full ? 400 : 20;
@@ -39,6 +40,7 @@ export const options = {
     'checks{phase:race}': ['rate==1'],
     'checks{phase:reconcile}': ['rate==1'],
     'http_req_duration{op:refund}': ['p(99)<500'],
+    ...offerThresholds('race', rate * seconds),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

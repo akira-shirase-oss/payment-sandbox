@@ -5,6 +5,7 @@
 // MODE=full: 1,000,000 requests (5,000/s for 200 s). MODE=smoke: 20 s at 500/s.
 import http from 'k6/http';
 import { check, fail } from 'k6';
+import { offerThresholds } from './offer.js';
 
 const BASE = __ENV.BASE_URL || 'http://127.0.0.1:56090';
 const BOOTSTRAP = __ENV.BOOTSTRAP;
@@ -29,7 +30,7 @@ export const options = {
     'http_req_failed': ['rate<0.0001'],
     'http_req_duration': ['p(95)<25', 'p(99)<50'],
     'checks': ['rate>0.9999'],
-    'dropped_iterations': [`count<${Math.ceil(rate * seconds * 0.001)}`],
+    ...offerThresholds('reads', rate * seconds),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

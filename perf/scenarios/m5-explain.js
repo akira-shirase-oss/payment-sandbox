@@ -8,6 +8,7 @@
 import { check } from 'k6';
 import exec from 'k6/execution';
 import { call, projects, seedSettled, statusThresholds, BASE } from './lib.js';
+import { offerThresholds } from './offer.js';
 
 // Reads take the read edge when the server binds one (D-099): writes on the API
 // listener can then never hold their serving places. Setup and teardown — the seeded
@@ -40,6 +41,7 @@ export const options = {
     'http_req_duration{op:balances}': ['p(95)<50', 'p(99)<100'],
     'http_req_duration{op:explain}': ['p(95)<50', 'p(99)<100'],
     ...statusThresholds(['balances', 'explain']),
+    ...offerThresholds('reads', rate * seconds),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

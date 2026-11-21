@@ -6,6 +6,7 @@
 // SIMULATED MONEY ONLY: this touches no payment path and no network beyond loopback.
 import http from 'k6/http';
 import { check } from 'k6';
+import { offerThresholds, secondsOf } from './offer.js';
 
 const BASE = __ENV.BASE_URL || 'http://127.0.0.1:56090';
 const full = (__ENV.MODE || 'smoke') === 'full';
@@ -28,7 +29,7 @@ export const options = {
     'http_req_failed': ['rate<0.0001'],
     'http_req_duration{probe:healthz}': ['p(99)<25'],
     'http_req_duration{probe:readyz}': ['p(99)<100'],
-    'dropped_iterations': [`count<${Math.ceil(rate * (full ? 100 : 20) * 0.001)}`],
+    ...offerThresholds('probes', rate * secondsOf(duration)),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

@@ -8,11 +8,16 @@
 import { check } from 'k6';
 import exec from 'k6/execution';
 import { call, projects, seedSettled, statusThresholds, BASE } from './lib.js';
+import { offerThresholds, rampOffered } from './offer.js';
 
 const edge = __ENV.READ_URL || BASE;
 const rate = Number(__ENV.RATE || 855);
 const readRate = Number(__ENV.READ_RATE || 25);
 const seconds = Number(__ENV.SECONDS || 60);
+const writeStages = [
+  { target: rate, duration: '15s' },
+  { target: rate, duration: `${seconds}s` },
+];
 const accounts = ['payer_funding', 'payer_held', 'merchant_pending'];
 
 export const options = {
@@ -22,10 +27,7 @@ export const options = {
       executor: 'ramping-arrival-rate',
       startRate: 10,
       timeUnit: '1s',
-      stages: [
-        { target: rate, duration: '15s' },
-        { target: rate, duration: `${seconds}s` },
-      ],
+      stages: writeStages,
       preAllocatedVUs: 500,
       maxVUs: 4000,
       exec: 'writes',
@@ -64,6 +66,10 @@ export const options = {
     'http_req_duration{op:explain_edge,expected_response:false}': ['p(99)>-1'],
     'http_req_duration{op:authorize,expected_response:false}': ['p(99)>-1'],
     ...statusThresholds(['authorize', 'balances_main', 'explain_main', 'balances_edge', 'explain_edge']),
+    // Measurement only, but a silent under-offer would corrupt the measurement.
+    ...offerThresholds('writes', rampOffered(10, writeStages)),
+    ...offerThresholds('reads_main', readRate * (seconds + 15)),
+    ...offerThresholds('reads_edge', readRate * (seconds + 15)),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

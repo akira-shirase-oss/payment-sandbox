@@ -19,9 +19,12 @@ import { check } from 'k6';
 import exec from 'k6/execution';
 import http from 'k6/http';
 import { call, projects, reconcile } from './lib.js';
+import { offerThresholds, secondsOf } from './offer.js';
 
 const full = (__ENV.MODE || 'smoke') === 'full';
 const duration = full ? '1800s' : '20s';
+const storeRate = full ? 100 : 20;
+const durSecs = secondsOf(duration);
 
 // Conflicts, capacity refusals and archived payments are answers the scenario expects.
 http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }, 409, 410));
@@ -32,7 +35,7 @@ export const options = {
   scenarios: {
     stores: {
       executor: 'constant-arrival-rate',
-      rate: full ? 100 : 20,
+      rate: storeRate,
       timeUnit: '1s',
       duration,
       preAllocatedVUs: 100,
@@ -62,6 +65,9 @@ export const options = {
     'checks{phase:load}': ['rate>0.9999'],
     'checks{phase:reset}': ['rate==1'],
     'checks{phase:reconcile}': ['rate==1'],
+    ...offerThresholds('stores', storeRate * durSecs),
+    // One reset every 30 s: a dropped one is a skipped hammer, not a smaller offer.
+    ...offerThresholds('resets', durSecs / 30),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

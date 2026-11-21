@@ -9,21 +9,24 @@
 import { check, fail } from 'k6';
 import exec from 'k6/execution';
 import { call, projects, statusThresholds } from './lib.js';
+import { offerThresholds, rampOffered } from './offer.js';
 
 const rate = Number(__ENV.RATE || 3000);
 const seconds = Number(__ENV.SECONDS || 60);
+const startRate = Math.max(10, Math.floor(rate / 4));
+const floodStages = [
+  { target: rate, duration: '10s' },
+  { target: rate, duration: `${seconds}s` },
+];
 
 export const options = {
   setupTimeout: '120s',
   scenarios: {
     flood: {
       executor: 'ramping-arrival-rate',
-      startRate: Math.max(10, Math.floor(rate / 4)),
+      startRate,
       timeUnit: '1s',
-      stages: [
-        { target: rate, duration: '10s' },
-        { target: rate, duration: `${seconds}s` },
-      ],
+      stages: floodStages,
       preAllocatedVUs: 500,
       maxVUs: 4000,
     },
@@ -35,6 +38,8 @@ export const options = {
     'op_status{op:authorize,status:500}': ['count<1'], // never an internal error
     'op_status{op:authorize,status:0}': ['count<1'],   // never the client's deadline
     ...statusThresholds(['authorize']),
+    // The offer itself must arrive: shed load is lawful, an undelivered offer is not.
+    ...offerThresholds('flood', rampOffered(startRate, floodStages)),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

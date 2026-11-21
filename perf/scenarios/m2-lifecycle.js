@@ -7,6 +7,7 @@
 import { check } from 'k6';
 import exec from 'k6/execution';
 import { call, projects, reconcile, statusThresholds } from './lib.js';
+import { offerThresholds, rampOffered } from './offer.js';
 
 const full = (__ENV.MODE || 'smoke') === 'full';
 // RATE/ROUNDS override the full shape for a shorter reproduction (CI leaves them unset).
@@ -29,6 +30,8 @@ function stages() {
   return out;
 }
 
+const stageList = stages();
+
 export const options = {
   setupTimeout: '120s',
   teardownTimeout: '120s',
@@ -37,7 +40,7 @@ export const options = {
       executor: 'ramping-arrival-rate',
       startRate: base,
       timeUnit: '1s',
-      stages: stages(),
+      stages: stageList,
       preAllocatedVUs: 100,
       // Under the listener's connection cap on purpose: VUs past it queue at accept_wait
       // and shed (the refusal path is m8-overload's measure, not this run's). A stall
@@ -54,6 +57,7 @@ export const options = {
     'checks{phase:load}': ['rate>0.9999'],
     'checks{phase:reconcile}': ['rate==1'],
     ...statusThresholds(['authorize', 'capture', 'refund']),
+    ...offerThresholds('purchases', rampOffered(base, stageList)),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };

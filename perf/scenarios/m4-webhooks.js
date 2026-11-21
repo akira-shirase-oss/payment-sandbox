@@ -10,6 +10,7 @@ import http from 'k6/http';
 import { check, fail, sleep } from 'k6';
 import exec from 'k6/execution';
 import { call, projects } from './lib.js';
+import { offerThresholds } from './offer.js';
 
 const STORE = __ENV.STORE_URL || 'http://127.0.0.1:56092';
 const full = (__ENV.MODE || 'smoke') === 'full';
@@ -33,6 +34,7 @@ export const options = {
     'checks{phase:load}': ['rate>0.9999'],
     'checks{phase:gate}': ['rate==1'],
     'http_req_duration{phase:load}': ['p(95)<100', 'p(99)<250'],
+    ...offerThresholds('purchases', rate * seconds),
   },
   summaryTrendStats: ['min', 'med', 'avg', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };
