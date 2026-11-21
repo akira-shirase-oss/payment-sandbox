@@ -392,14 +392,18 @@ pub async fn explain(
         })
         .transpose()
         .map_err(|e| ApiError::Internal(e.into()))?;
-    // The generation and snapshot stay out of tenant hands even in the response: opaque
-    // labels keep "same/different" checkable (a restore still shows) without naming the
-    // cluster or its transaction ids (D-105).
-    let generation = state.cursors.label(&explanation.generation);
-    let as_of = state.cursors.label(&explanation.as_of);
+    // The generation stays an opaque label — it changes only when the cluster is
+    // restored, so same/different reveals a rebuild, not activity. `as_of` cannot get
+    // the same treatment: the snapshot moves on EVERY cluster transaction, so an opaque
+    // label of it still tells a tenant that SOMETHING happened — one bit of cluster
+    // write activity per call, under one global key (re-review 3, D). It is dropped
+    // outright: the only consumer was the channel itself. The snapshot still lives in
+    // the sealed cursor — AEAD-bound to this tenant's context — where paging needs it.
     let mut body = json!(explanation);
-    body["generation"] = Value::String(generation);
-    body["as_of"] = Value::String(as_of);
+    body["generation"] = Value::String(state.cursors.label(&explanation.generation));
+    if let Some(object) = body.as_object_mut() {
+        object.remove("as_of");
+    }
     body["next"] = next.unwrap_or(Value::Null);
     Ok(Json(json!({
         "currency": currency,

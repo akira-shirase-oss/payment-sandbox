@@ -329,6 +329,26 @@ async fn an_explanation_cursor_from_before_a_restore_is_refused() {
     sim.remove().await;
 }
 
+/// Re-review 3, D: `explanation.as_of` used to be an HMAC label of
+/// `pg_current_snapshot()` under one global key — opaque but cluster-wide, so two
+/// samples of a tenant's own label stream still answered "did ANY transaction commit
+/// anywhere" (a one-bit cluster-activity channel). The field is dropped outright: the
+/// snapshot may only travel inside the AEAD-sealed cursor, bound to the tenant's
+/// context, where paging actually needs it.
+#[tokio::test]
+async fn the_explain_response_carries_no_snapshot_label() {
+    let app = TestApp::new(&[]).await;
+    let (_, key) = app.project("store").await;
+    let (status, body) = app.get("/v1/balances/USD/payer_held/explain", &key).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Not a relabelled value, not a fixed string — the field is gone.
+    assert!(
+        body["explanation"]["as_of"].is_null(),
+        "the cluster snapshot is still in the response: {body}"
+    );
+    assert!(body["explanation"]["generation"].is_string(), "{body}");
+}
+
 /// Review N3: the cursor's `as_of` went straight into a `::pg_snapshot` cast, so a card
 /// number there became a 500 whose message (with the number) reached the ERROR log and the
 /// database's log, and `running` was whatever the client said. Cursors are now issued
