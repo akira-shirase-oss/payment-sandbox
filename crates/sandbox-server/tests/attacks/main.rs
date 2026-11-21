@@ -387,19 +387,7 @@ async fn cross_tenant_access_is_invisible() {
         0,
         "B saw A's webhook endpoints"
     );
-    // B owns one payment of its own, so B's reconciliation actually ran work — and it
-    // still reports nothing of A's: the check is only meaningful when it counted B's.
-    authorize(&t, &admin_b, "atk-tenant-b1", 50).await;
-    let recon = raw(&t, &get("/v1/reconciliation", Some(&admin_b))).await;
-    assert_eq!(recon.status, 200);
-    let checked = recon.json()["report"]["payments_checked"]
-        .as_i64()
-        .unwrap_or(-1);
-    assert!(
-        checked >= 1,
-        "B's reconciliation counted nothing: {checked}"
-    );
-    assert!(!recon.body.windows(pid.len()).any(|w| w == pid.as_bytes()));
+    b_gets_nothing_of_as_session_events_or_cursor(&t, &admin_a, &admin_b, &pid).await;
     // Stored state: A's payment is intact and still A's — B's attempts changed nothing.
     let reread = raw(&t, &get(&format!("/v1/payments/{pid}"), Some(&admin_a))).await;
     assert_eq!(reread.status, 200);
@@ -409,46 +397,146 @@ async fn cross_tenant_access_is_invisible() {
     t.app.cleanup().await;
 }
 
+/// The re-review-3 additions to attack 2: A's checkout session, event feed and explain
+/// cursor must each be as invisible to B as the payment — and B's reconciliation must
+/// have counted its own payment, so "nothing of A's" is a real check, not an empty one.
+async fn b_gets_nothing_of_as_session_events_or_cursor(
+    t: &Target,
+    admin_a: &str,
+    admin_b: &str,
+    pid: &str,
+) {
+    // A checkout session is A's: created under A's key, a 404 to B's read.
+    let session = raw(
+        t,
+        &post(
+            "/v1/checkout_sessions",
+            Some(admin_a),
+            Some("atk-a-co"),
+            &json!({"amount": 500, "currency": "USD"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        session.status,
+        201,
+        "{}",
+        String::from_utf8_lossy(&session.body)
+    );
+    let session_id = session.json()["session"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        raw(
+            t,
+            &get(
+                &format!("/v1/checkout_sessions/{session_id}"),
+                Some(admin_b)
+            )
+        )
+        .await
+        .status,
+        404,
+        "B read A's checkout session"
+    );
+    // B's event feed carries none of A's work: the authorize emitted events under A's
+    // project and this listing must not contain the payment id.
+    let events = raw(t, &get("/v1/events", Some(admin_b))).await;
+    assert_eq!(events.status, 200);
+    assert!(
+        !events.body.windows(pid.len()).any(|w| w == pid.as_bytes()),
+        "B's event feed carried A's payment"
+    );
+    // A cursor the server issued to A does not open under B's context — the AEAD binds
+    // it to project + epoch + account, so a GENUINE A cursor is `invalid_cursor` for B.
+    authorize(t, admin_a, "atk-tenant-2", 100).await;
+    let explain = raw(
+        t,
+        &get("/v1/balances/USD/payer_held/explain?limit=1", Some(admin_a)),
+    )
+    .await;
+    assert_eq!(explain.status, 200);
+    let sealed = explain.json()["explanation"]["next"]["cursor"]
+        .as_str()
+        .expect("two lines must seal a next cursor")
+        .to_owned();
+    let stolen = raw(
+        t,
+        &get(
+            &format!("/v1/balances/USD/payer_held/explain?cursor={sealed}"),
+            Some(admin_b),
+        ),
+    )
+    .await;
+    assert_eq!(
+        stolen.status,
+        400,
+        "B replayed A's explain cursor: {}",
+        String::from_utf8_lossy(&stolen.body)
+    );
+    assert_eq!(
+        stolen.json()["error"]["code"].as_str(),
+        Some("invalid_cursor"),
+        "{:?}",
+        String::from_utf8_lossy(&stolen.body)
+    );
+    // B owns one payment of its own, so B's reconciliation actually ran work — and it
+    // still reports nothing of A's: the check is only meaningful when it counted B's.
+    authorize(t, admin_b, "atk-tenant-b1", 50).await;
+    let recon = raw(t, &get("/v1/reconciliation", Some(admin_b))).await;
+    assert_eq!(recon.status, 200);
+    let checked = recon.json()["report"]["payments_checked"]
+        .as_i64()
+        .unwrap_or(-1);
+    assert!(
+        checked >= 1,
+        "B's reconciliation counted nothing: {checked}"
+    );
+    assert!(!recon.body.windows(pid.len()).any(|w| w == pid.as_bytes()));
+}
+
 // 3. HEADER SPOOFING: duplicated identities, folded and oversized headers, spoofed
 // forwarding hints — the server takes none of them as a credential or a reason to 500.
 #[tokio::test]
 async fn spoofed_and_malformed_headers_gain_nothing() {
     let t = Target::new(&[]).await;
     let (_p, admin) = t.app.project("atk-hdr").await;
-    // Two Authorization headers, junk first: the refused value can never be upgraded by
-    // a trailing valid one — 400 or 401, never a 5xx.
+    // Two Authorization headers, junk first: the FIRST value is the only credential
+    // consulted, so a trailing valid one can never upgrade it — the answer is exactly
+    // the bare 401 any bad bearer gets, not a smuggled success and not a 5xx.
     let dup = format!(
         "GET /v1/balances HTTP/1.1\r\nhost: x\r\nauthorization: Bearer junk\r\nauthorization: Bearer {admin}\r\nconnection: close\r\n\r\n"
     );
-    let status = raw(&t, dup.as_bytes()).await.status;
-    assert!(status == 400 || status == 401, "{status}");
-    // A folded (obs-fold) header line is malformed or ignored, never smuggled.
+    assert_eq!(raw(&t, dup.as_bytes()).await.status, 401);
+    // A folded (obs-fold) header line is malformed HTTP: hyper refuses it at parse —
+    // exactly 400, never the valid continuation smuggled through.
     let folded = format!(
         "GET /v1/balances HTTP/1.1\r\nhost: x\r\nauthorization:\r\n Bearer {admin}\r\nconnection: close\r\n\r\n"
     );
-    let status = raw(&t, folded.as_bytes()).await.status;
-    assert!(status == 400 || status == 401, "{status}");
+    assert_eq!(raw(&t, folded.as_bytes()).await.status, 400);
     // Inside the 32 KiB head bound a header block still answers — the bound protects
-    // memory, not size for its own sake.
+    // memory, not size for its own sake. (hyper's adaptive read buffer can overshoot
+    // the configured cap ~1.5x before it must grow again, so a head that COMPLETES
+    // inside that slack parses — the bound is on heads still incomplete at the cap.)
     let inside = format!(
         "GET /healthz HTTP/1.1\r\nhost: x\r\nx-pad: {}\r\nconnection: close\r\n\r\n",
         "a".repeat(16 * 1024)
     );
     assert_eq!(raw(&t, inside.as_bytes()).await.status, 200);
-    // Past it the head is refused by name (431); past the kernel's delivery window the
-    // refusal may arrive as a cut instead (status 0) — never as an answer.
+    // Past it the head is refused by name — exactly 431, never a silent cut where the
+    // answer is deliverable.
     let over = format!(
         "GET /healthz HTTP/1.1\r\nhost: x\r\nx-pad: {}\r\nconnection: close\r\n\r\n",
         "a".repeat(64 * 1024)
     );
-    let status = raw(&t, over.as_bytes()).await.status;
-    assert!(status == 431 || status == 0, "{status}");
+    assert_eq!(raw(&t, over.as_bytes()).await.status, 431);
+    // So oversized the refusal can race the close-with-unread-data RST: the named 431
+    // is emitted, and what arrives is that refusal or the cut itself — never a 200 and
+    // never another error.
     let huge = format!(
         "GET /healthz HTTP/1.1\r\nhost: x\r\nx-pad: {}\r\nconnection: close\r\n\r\n",
         "a".repeat(600_000)
     );
     let status = raw(&t, huge.as_bytes()).await.status;
-    assert!(status == 0 || status == 431, "{status}");
+    assert!(status == 431 || status == 0, "{status}");
     assert_eq!(raw(&t, &get("/healthz", None)).await.status, 200);
     // Forwarding headers are not a credential: still a bare 401 without a bearer.
     let xff = b"GET /v1/balances HTTP/1.1\r\nhost: x\r\nx-forwarded-for: 127.0.0.1\r\nx-real-ip: 10.0.0.1\r\nconnection: close\r\n\r\n";
