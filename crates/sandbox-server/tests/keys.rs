@@ -709,16 +709,23 @@ async fn next_port(which: &str, ports: &mut tokio::sync::mpsc::UnboundedReceiver
 /// socket, then kills it (N-6). The listener pair dials listener-then-ping, so
 /// every kill is guaranteed post-attach by the pair's own dial order: the
 /// trigger is protocol shape, never a timer a slow cluster can miss.
-async fn revolving_kill_proxy(upstream: String) -> String {
+async fn revolving_kill_proxy(
+    upstream: String,
+) -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+) {
     use tokio::io::copy_bidirectional;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
 
+    let (accepts_tx, accepts_rx) = tokio::sync::mpsc::unbounded_channel();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
         let mut previous: Option<oneshot::Sender<()>> = None;
         while let Ok((mut inbound, _)) = listener.accept().await {
+            let _ = accepts_tx.send(tokio::time::Instant::now());
             if let Some(kill) = previous.take() {
                 let _ = kill.send(());
             }
@@ -736,7 +743,7 @@ async fn revolving_kill_proxy(upstream: String) -> String {
             });
         }
     });
-    addr
+    (addr, accepts_rx)
 }
 
 /// B + N3: a half-open LISTEN socket (no error, no FIN, no bytes) is detected —
@@ -913,11 +920,13 @@ async fn a_stalled_listener_connect_retries_within_the_bound_and_beats_after_reo
 
 /// N-6: a peer that accepts each socket, hands over a working connection, then
 /// kills it inside a beat turned the inner-loop break into a spin — every dead
-/// attach re-dialed at once. The backoff gives the attach count a wall-clock
-/// ceiling, so the bound cannot flake on a loaded cluster the way a rate
-/// comparison would: under the fix the count is dominated by backoff delays
-/// (timers never fire early); without it the loop re-dials as fast as each
-/// kill lands.
+/// attach re-dialed at once. The signal is the gap between attach pairs, not a
+/// count over a wall-clock window: each attach dials listener-then-ping, the
+/// ping's accept is the proxy's cue to kill the pair's listener, and the gap to
+/// the next pair's listener carries exactly the re-attach delay. Under the fix
+/// that delay doubles past seconds (timers never fire early, so the floor is a
+/// guarantee no machine speed shrinks); without the backoff it is one re-dial
+/// cycle — milliseconds even on a loaded cluster, where a rate bound flaked.
 #[tokio::test]
 async fn a_peer_that_kills_every_attach_cannot_spin_the_reattach() {
     use std::collections::HashMap;
@@ -936,7 +945,7 @@ async fn a_peer_that_kills_every_attach_cannot_spin_the_reattach() {
     // Every accepted socket is killed when the next is dialed — the listener
     // dies the moment the ping conn arrives, so each attach completes and dies
     // inside its first beat on any machine speed.
-    let proxy_addr = revolving_kill_proxy(upstream.to_owned()).await;
+    let (proxy_addr, mut accepts) = revolving_kill_proxy(upstream.to_owned()).await;
     let proxied = format!("{creds}@{proxy_addr}/{path}");
 
     let vars: HashMap<String, String> = HashMap::from([
@@ -956,37 +965,39 @@ async fn a_peer_that_kills_every_attach_cannot_spin_the_reattach() {
     let write = sandbox_db::connect_lazy(&direct, &config.pool).unwrap();
     let read = sandbox_db::connect_lazy(&direct, &config.read_pool()).unwrap();
     let b_state = AppState::new(config, write, read.clone());
-    let tasks = b_state.tasks.clone();
-    tasks.register(sandbox_server::authlisten::TASK, Duration::from_secs(30));
+    b_state
+        .tasks
+        .register(sandbox_server::authlisten::TASK, Duration::from_secs(30));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let spawned = std::time::Instant::now();
     let listener = tokio::spawn(sandbox_server::authlisten::run_with(
         b_state,
         stop_rx,
         Duration::from_millis(400),
         Duration::from_secs(5),
     ));
-    wait_beating(&tasks, sandbox_server::authlisten::TASK, spawned).await;
 
-    // Attaches are counted through the task's own beats — each attach beats on
-    // entry and again as its inner loop breaks. Without the backoff a cycle is
-    // ~2 beats per ~75 ms (connect, die, re-dial): ~60+ beats across the
-    // window. With it, the doubling delays dominate: ~5 attaches ≈ ~10 beats.
-    // 25 sits between the two with ≥2× margin on both sides.
-    let beats_of = |tasks: &sandbox_server::supervisor::Tasks| -> u64 {
-        tasks
-            .statuses()
-            .into_iter()
-            .find(|s| s.name == sandbox_server::authlisten::TASK)
-            .map_or(0, |s| s.beats)
-    };
-    let before = beats_of(&tasks);
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    let spun = beats_of(&tasks) - before;
+    // Thirteen sockets = seven attaches: each attach dials its listener then its
+    // ping conn, and the ping's accept is the proxy's cue to kill the pair's
+    // listener — so accept times come in tight pairs and the gap between pairs
+    // carries exactly the re-attach delay plus the re-dial. The sixth gap is
+    // `reattach_delay(6)`: at least 3.2 s of pure timer before jitter (50 ms
+    // doubling, capped at 5 s, jitter only adds). Without the backoff the same
+    // span is one break-to-redial cycle — a rate the machine sets, under ~500 ms
+    // on the loaded box where the old beat-window bound flaked; over 2.5 s would
+    // mean a single localhost connect itself stalled that long.
+    let mut times = Vec::with_capacity(13);
+    for socket in 0..13 {
+        let at = tokio::time::timeout(Duration::from_secs(30), accepts.recv())
+            .await
+            .unwrap_or_else(|_| panic!("socket {socket} never arrived"))
+            .expect("the proxy stopped reporting accepts");
+        times.push(at);
+    }
+    let sixth_gap = times[12] - times[11];
     assert!(
-        spun <= 25,
-        "the re-attach spun: {spun} beats across the window — a peer that \
-         accepts then kills each socket drove the loop with no backoff (N-6)"
+        sixth_gap >= Duration::from_millis(2_500),
+        "the re-attach spun: pair gap {sixth_gap:?} is one re-dial cycle, not the \
+         ≥3.2 s the backoff guarantees after six dead attaches (N-6)"
     );
 
     let _ = stop_tx.send(true);
