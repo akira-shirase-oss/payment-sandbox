@@ -1,0 +1,17 @@
+# Mutant: an invalid cursor (forged or another tenant's) is answered
+# cursor_expired instead of invalid_cursor — the named refusal is lost.
+# Expected red: attacks::cross_tenant_access_is_invisible asserts the exact
+# 400 invalid_cursor when B replays a GENUINE A cursor.
+diff --git a/crates/sandbox-server/src/handlers/payments.rs b/crates/sandbox-server/src/handlers/payments.rs
+index 6ec4b63..7611451 100644
+--- a/crates/sandbox-server/src/handlers/payments.rs
++++ b/crates/sandbox-server/src/handlers/payments.rs
+@@ -369,7 +369,7 @@ pub async fn explain(
+         None => None,
+         Some(Ok(cursor)) => Some(cursor),
+         Some(Err(crate::cursor::CursorError::Expired)) => return Err(ApiError::CursorExpired),
+-        Some(Err(crate::cursor::CursorError::Invalid)) => return Err(ApiError::InvalidCursor),
++        Some(Err(crate::cursor::CursorError::Invalid)) => return Err(ApiError::CursorExpired),
+     };
+     let explanation = sandbox_db::reconcile::explain(
+         &db.0,

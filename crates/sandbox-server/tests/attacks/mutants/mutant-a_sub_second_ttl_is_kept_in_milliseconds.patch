@@ -1,0 +1,18 @@
+## proof-target: -p sandbox-server --lib
+## proof-filter: cursor::tests::a_sub_second_ttl_is_kept_in_milliseconds
+# Mutant: the lease measures whole seconds again — a 1–999 ms TTL
+# quantizes away and a 600 ms-old cursor still opens (re-review 3, H).
+# Expected red: the stale cursor opens instead of Expired.
+diff --git a/crates/sandbox-server/src/cursor.rs b/crates/sandbox-server/src/cursor.rs
+index 9d8a32f..a9fa9ae 100644
+--- a/crates/sandbox-server/src/cursor.rs
++++ b/crates/sandbox-server/src/cursor.rs
+@@ -202,7 +202,7 @@ impl CursorKey {
+         // trusted and the cursor fails closed, as does a clock that cannot be read.
+         let now = unix_millis().ok_or(CursorError::Expired)?;
+         let age = match now.checked_sub(issued_at) {
+-            Some(ms) => Duration::from_millis(ms),
++            Some(ms) => Duration::from_secs(ms / 1_000),
+             None if Duration::from_millis(issued_at - now) <= MAX_SKEW => Duration::ZERO,
+             None => return Err(CursorError::Expired),
+         };

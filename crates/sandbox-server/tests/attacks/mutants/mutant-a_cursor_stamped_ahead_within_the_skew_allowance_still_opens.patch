@@ -1,0 +1,18 @@
+## proof-target: -p sandbox-server --lib
+## proof-filter: cursor::tests::a_cursor_stamped_ahead_within_the_skew_allowance_still_opens
+# Mutant: no skew allowance — every stamp ahead of the clock fails closed,
+# refusing an honest clock disagreement (re-review 3, H).
+# Expected red: the +20 s stamp no longer opens.
+diff --git a/crates/sandbox-server/src/cursor.rs b/crates/sandbox-server/src/cursor.rs
+index 9d8a32f..5d770e6 100644
+--- a/crates/sandbox-server/src/cursor.rs
++++ b/crates/sandbox-server/src/cursor.rs
+@@ -36,7 +36,7 @@ const TAG_BYTES: usize = 16;
+ /// How far an `issued_at` may run ahead of this clock and still be skew rather than a
+ /// forged future: the seal and the open can live on different hosts whose clocks
+ /// disagree, so a small allowance is honest; past it the stamp cannot be trusted.
+-const MAX_SKEW: Duration = Duration::from_secs(30);
++const MAX_SKEW: Duration = Duration::from_secs(0);
+ 
+ /// The key cursors are sealed with.
+ pub struct CursorKey {

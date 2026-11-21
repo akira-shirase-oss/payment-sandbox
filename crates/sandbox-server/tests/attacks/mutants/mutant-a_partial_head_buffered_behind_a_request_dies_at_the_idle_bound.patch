@@ -1,0 +1,18 @@
+## proof-target: -p sandbox-http --lib
+## proof-filter: tests::a_partial_head_buffered_behind_a_request_dies_at_the_idle_bound
+# Mutant: the idle reaper's bound becomes a year — a kept-alive connection
+# (with or without a buffered partial head) is never reaped (re-review 3, F).
+# Expected red: the connection is still open a full idle_timeout past idle.
+diff --git a/crates/sandbox-http/src/lib.rs b/crates/sandbox-http/src/lib.rs
+index dbde6a4..c2c75fc 100644
+--- a/crates/sandbox-http/src/lib.rs
++++ b/crates/sandbox-http/src/lib.rs
+@@ -620,7 +620,7 @@ pub(crate) async fn serve_connection<I>(
+                     None => {
+                         // Genuinely idle: no request in flight, no head arriving — the
+                         // keep-alive reaper fires, gracefully, only at the idle timeout.
+-                        if !idling && state.idle_for(now) > limits.idle_timeout {
++                        if !idling && state.idle_for(now) > Duration::from_secs(86_400 * 365) {
+                             idling = true;
+                             tracing::debug!("idle keep-alive connection; closing gracefully");
+                             conn.as_mut().graceful_shutdown();

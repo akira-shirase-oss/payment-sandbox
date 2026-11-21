@@ -1,18 +1,18 @@
-# Mutant: the lease is not checked — a cursor older than its lease still opens.
+# Mutant: the lease is not checked — a cursor older than its lease still opens
+# (age is computed but never gated).
 # Expected red: attacks::expired_explain_cursors_are_refused_by_name fails without the protection.
+diff --git a/crates/sandbox-server/src/cursor.rs b/crates/sandbox-server/src/cursor.rs
+index 9d8a32f..d6aa0b2 100644
 --- a/crates/sandbox-server/src/cursor.rs
 +++ b/crates/sandbox-server/src/cursor.rs
-@@ -190,12 +190,8 @@
-             .map_err(|_| CursorError::Invalid)?;
-         let text = std::str::from_utf8(&plain).map_err(|_| CursorError::Invalid)?;
-         let (cursor, issued_at) = parse(text).ok_or(CursorError::Invalid)?;
--        // The lease, failing closed: a clock that cannot be read, or one behind the
--        // issue time, means the cursor cannot be trusted as current.
--        let age = unix_secs().and_then(|now| now.checked_sub(issued_at));
--        if age.is_none_or(|age| age > self.ttl.as_secs()) {
+@@ -206,9 +206,8 @@ impl CursorKey {
+             None if Duration::from_millis(issued_at - now) <= MAX_SKEW => Duration::ZERO,
+             None => return Err(CursorError::Expired),
+         };
+-        if age > self.ttl {
 -            return Err(CursorError::Expired);
 -        }
-+        let _ = issued_at;
++        let _ = age;
 +        let _ = self.ttl;
          Ok(cursor)
      }

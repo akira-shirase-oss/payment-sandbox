@@ -1,0 +1,18 @@
+# Mutant: the head bound doubles — the test's clearly-oversized 64 KiB head
+# fits inside the buffer (plus its overshoot slack) and parses instead of
+# being refused.
+# Expected red: attacks::spoofed_and_malformed_headers_gain_nothing asserts
+# exactly 431 for the 64 KiB head.
+diff --git a/crates/sandbox-http/src/lib.rs b/crates/sandbox-http/src/lib.rs
+index dbde6a4..0a8af12 100644
+--- a/crates/sandbox-http/src/lib.rs
++++ b/crates/sandbox-http/src/lib.rs
+@@ -555,7 +555,7 @@ pub(crate) async fn serve_connection<I>(
+         // slow head on total time and a genuinely idle keep-alive at `idle_timeout`.
+         .header_read_timeout(None)
+         // ~408 KiB of head buffer per connection was ~209 MB at the cap (S2-3).
+-        .max_buf_size(32 * 1024);
++        .max_buf_size(64 * 1024);
+     let conn = builder.serve_connection(TokioIo::new(watched), hyper_service);
+     tokio::pin!(conn);
+     let age = tokio::time::sleep(limits.max_age);

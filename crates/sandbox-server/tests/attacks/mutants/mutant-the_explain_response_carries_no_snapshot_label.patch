@@ -1,0 +1,20 @@
+## proof-target: -p sandbox-server --test explain
+# Mutant: the response labels pg_current_snapshot() again — opaque but
+# cluster-wide, so a tenant's own label stream answers "did ANY transaction
+# commit anywhere" (re-review 3, D).
+# Expected red: explain::the_explain_response_carries_no_snapshot_label.
+diff --git a/crates/sandbox-server/src/handlers/payments.rs b/crates/sandbox-server/src/handlers/payments.rs
+index 6ec4b63..78c62c8 100644
+--- a/crates/sandbox-server/src/handlers/payments.rs
++++ b/crates/sandbox-server/src/handlers/payments.rs
+@@ -401,9 +401,7 @@ pub async fn explain(
+     // the sealed cursor — AEAD-bound to this tenant's context — where paging needs it.
+     let mut body = json!(explanation);
+     body["generation"] = Value::String(state.cursors.label(&explanation.generation));
+-    if let Some(object) = body.as_object_mut() {
+-        object.remove("as_of");
+-    }
++    body["as_of"] = Value::String(state.cursors.label(&explanation.as_of));
+     body["next"] = next.unwrap_or(Value::Null);
+     Ok(Json(json!({
+         "currency": currency,
