@@ -33,6 +33,10 @@ type HmacSha256 = Hmac<Sha256>;
 pub const MAX_CURSOR_CHARS: usize = 2 * (16_384 + TAG_BYTES + NONCE_BYTES);
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
+/// How far an `issued_at` may run ahead of this clock and still be skew rather than a
+/// forged future: the seal and the open can live on different hosts whose clocks
+/// disagree, so a small allowance is honest; past it the stamp cannot be trusted.
+const MAX_SKEW: Duration = Duration::from_secs(30);
 
 /// The key cursors are sealed with.
 pub struct CursorKey {
@@ -135,10 +139,11 @@ impl CursorKey {
     /// sealed value does not decrypt for anything else (D-056's binding, now enforced by
     /// the authentication tag itself).
     pub fn seal(&self, cursor: &ExplainCursor, context: &str) -> Result<String, SealError> {
-        self.seal_at(cursor, context, unix_secs().ok_or(SealError)?)
+        self.seal_at(cursor, context, unix_millis().ok_or(SealError)?)
     }
 
-    /// `seal` with an explicit issue time — tests lease a cursor into the past.
+    /// `seal` with an explicit issue time in epoch milliseconds — tests lease a cursor
+    /// into the past or the near future.
     fn seal_at(
         &self,
         cursor: &ExplainCursor,
@@ -190,22 +195,30 @@ impl CursorKey {
             .map_err(|_| CursorError::Invalid)?;
         let text = std::str::from_utf8(&plain).map_err(|_| CursorError::Invalid)?;
         let (cursor, issued_at) = parse(text).ok_or(CursorError::Invalid)?;
-        // The lease, failing closed: a clock that cannot be read, or one behind the
-        // issue time, means the cursor cannot be trusted as current.
-        let age = unix_secs().and_then(|now| now.checked_sub(issued_at));
-        if age.is_none_or(|age| age > self.ttl.as_secs()) {
+        // The lease, in milliseconds so a sub-second TTL keeps its meaning (whole-second
+        // arithmetic used to quantize every 1–999 ms TTL to zero or one). A stamp ahead
+        // of this clock is skew, not age — honest within `MAX_SKEW` because the seal and
+        // the open can live on hosts whose clocks disagree; past it the stamp cannot be
+        // trusted and the cursor fails closed, as does a clock that cannot be read.
+        let now = unix_millis().ok_or(CursorError::Expired)?;
+        let age = match now.checked_sub(issued_at) {
+            Some(ms) => Duration::from_millis(ms),
+            None if Duration::from_millis(issued_at - now) <= MAX_SKEW => Duration::ZERO,
+            None => return Err(CursorError::Expired),
+        };
+        if age > self.ttl {
             return Err(CursorError::Expired);
         }
         Ok(cursor)
     }
 }
 
-/// Seconds since the epoch; `None` on a clock that says it is before 1970.
-fn unix_secs() -> Option<u64> {
+/// Milliseconds since the epoch; `None` on a clock that says it is before 1970.
+fn unix_millis() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
-        .map(|d| d.as_secs())
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
 }
 
 /// What a cursor explains: one account of one project's dataset epoch, in one currency.
@@ -357,18 +370,46 @@ mod tests {
     #[test]
     fn expired_cursors_are_refused_by_name() {
         let key = CursorKey::new(None, TTL);
-        let now = unix_secs().expect("clock");
+        let now = unix_millis().expect("clock");
         let old = key
-            .seal_at(&cursor(), HERE, now - TTL.as_secs() - 1)
+            .seal_at(
+                &cursor(),
+                HERE,
+                now - u64::try_from(TTL.as_millis()).expect("a one-hour TTL fits") - 1,
+            )
             .unwrap();
         assert_eq!(key.open(&old, HERE), Err(CursorError::Expired));
-        // A future-dated cursor fails closed too: a clock that moved backwards cannot
-        // certify the cursor is still young.
-        let future = key.seal_at(&cursor(), HERE, now + 60).unwrap();
-        assert_eq!(key.open(&future, HERE), Err(CursorError::Expired));
         // Inside the lease, the same fields open.
         let fresh = key.seal_at(&cursor(), HERE, now).unwrap();
         assert_eq!(key.open(&fresh, HERE), Ok(cursor()));
+    }
+
+    /// H (re-review 3): the seal and the open can live on hosts whose clocks disagree,
+    /// so a stamp inside a bounded skew allowance is still young — but a stamp beyond
+    /// the allowance cannot be trusted and fails closed.
+    #[test]
+    fn a_cursor_stamped_ahead_within_the_skew_allowance_still_opens() {
+        let key = CursorKey::new(None, TTL);
+        let now = unix_millis().expect("clock");
+        let skewed = key.seal_at(&cursor(), HERE, now + 20_000).unwrap();
+        assert_eq!(key.open(&skewed, HERE), Ok(cursor()));
+        // Past the allowance a future stamp is not skew — it cannot be trusted as
+        // current, so the cursor fails closed.
+        let far = key.seal_at(&cursor(), HERE, now + 120_000).unwrap();
+        assert_eq!(key.open(&far, HERE), Err(CursorError::Expired));
+    }
+
+    /// H (re-review 3): the lease used to compare whole seconds, so a TTL of 1–999 ms
+    /// quantized to zero or one second. Millisecond issue times keep a sub-second lease
+    /// honest.
+    #[test]
+    fn a_sub_second_ttl_is_kept_in_milliseconds() {
+        let key = CursorKey::new(None, Duration::from_millis(500));
+        let now = unix_millis().expect("clock");
+        let fresh = key.seal_at(&cursor(), HERE, now - 400).unwrap();
+        assert_eq!(key.open(&fresh, HERE), Ok(cursor()));
+        let stale = key.seal_at(&cursor(), HERE, now - 600).unwrap();
+        assert_eq!(key.open(&stale, HERE), Err(CursorError::Expired));
     }
 
     #[test]
